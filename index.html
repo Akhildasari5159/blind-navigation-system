@@ -2,115 +2,168 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8">
-  <title>AI Guide for Blind (Auto Mode)</title>
-  <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs"></script>
+  <title>Blind Navigation Assistant</title>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet/dist/leaflet.css"/>
+  <script src="https://unpkg.com/leaflet/dist/leaflet.js"></script>
+  <script src="https://unpkg.com/leaflet-routing-machine/dist/leaflet-routing-machine.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@3.20.0"></script>
   <script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/coco-ssd"></script>
   <style>
-    body {
-      font-family: Arial, sans-serif;
-      text-align: center;
-      background: #f0f0f0;
-    }
-    video {
-      width: 80%;
-      border: 2px solid black;
-      border-radius: 10px;
-      margin-top: 20px;
-    }
+    body { margin:0; font-family: Arial, sans-serif; background:#111; color:#fff; text-align:center; }
+    #map { height: 300px; }
+    video, canvas { margin-top:10px; border:2px solid #00ffcc; border-radius:10px; }
+    #status { margin-top:10px; font-size:16px; color:#00ffcc; }
+    button { margin:10px; padding:10px 20px; border:none; background:#00ffcc; color:#111; font-weight:bold; border-radius:5px; cursor:pointer; }
   </style>
 </head>
 <body>
-  <h2>Voice & Camera Guide (Auto Start)</h2>
-  <video id="video" autoplay muted></video>
+  <h2>Blind Navigation Assistant (Free Version)</h2>
+  <button onclick="startVoice()">🎤 Speak Destination</button>
+  <div id="map"></div>
+  <video id="video" width="320" height="240" autoplay muted playsinline></video>
+  <canvas id="canvas" width="320" height="240"></canvas>
+  <div id="status">Loading...</div>
 
-  <script>
-    let model;
-    let video = document.getElementById("video");
+<script>
+let map, routingControl, model, lastSpoken = "";
 
-    // Load the AI model
-    cocoSsd.load().then(m => {
-      model = m;
-      console.log(" Model loaded");
-      speak("System is ready. Please ask me what you want.", "en-IN");
+// --- Initialize Map ---
+function initMap(lat, lon) {
+  map = L.map('map').setView([lat, lon], 15);
+  L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+    maxZoom: 19
+  }).addTo(map);
+}
+
+// --- Speech Output ---
+function speak(text, lang="en-US") {
+  let msg = new SpeechSynthesisUtterance(text);
+  msg.lang = lang;
+  window.speechSynthesis.speak(msg);
+}
+
+// --- Speech Recognition (English + Telugu) ---
+function startVoice() {
+  let recognition = new webkitSpeechRecognition();
+  recognition.continuous = false;
+  recognition.lang = "en-IN"; // Default English
+  recognition.interimResults = false;
+  recognition.onresult = function(event) {
+    let speech = event.results[0][0].transcript.trim();
+    document.getElementById("status").innerText = "You said: " + speech;
+
+    // Detect Telugu (Unicode range check)
+    let isTelugu = /[\u0C00-\u0C7F]/.test(speech);
+
+    if (speech.toLowerCase().includes("help") || speech.includes("సహాయం")) {
+      sendEmergency();
+      return;
+    }
+
+    if (isTelugu) {
+      speak("మీ గమ్యం: " + speech, "te-IN");
+      getRoute(speech, "te-IN");
+    } else {
+      speak("Your destination is " + speech, "en-US");
+      getRoute(speech, "en-US");
+    }
+  };
+  recognition.start();
+}
+
+// --- Routing with OpenStreetMap + OSRM ---
+function getRoute(destination, lang="en-US") {
+  if (routingControl) {
+    map.removeControl(routingControl);
+  }
+
+  navigator.geolocation.getCurrentPosition(function(pos) {
+    let lat = pos.coords.latitude;
+    let lon = pos.coords.longitude;
+
+    routingControl = L.Routing.control({
+      waypoints: [
+        L.latLng(lat, lon),
+        L.latLng(lat + 0.001, lon + 0.001) // Dummy, since free OSRM doesn't support search
+      ],
+      router: L.Routing.osrmv1({ serviceUrl: "https://router.project-osrm.org/route/v1" }),
+      lineOptions: { styles: [{ color: 'cyan', weight: 4 }] },
+      addWaypoints: false,
+      draggableWaypoints: false,
+      fitSelectedRoutes: true
+    }).addTo(map);
+
+    routingControl.on('routesfound', function(e) {
+      let steps = e.routes[0].instructions || [];
+      steps.forEach((step, i) => {
+        setTimeout(() => {
+          let text = step.text;
+          if (lang === "te-IN") {
+            speak("దయచేసి " + text, "te-IN");
+          } else {
+            speak(text, "en-US");
+          }
+        }, i * 5000);
+      });
     });
+  });
+}
 
-    // Speak text in English or Telugu
-    function speak(text, lang="en-IN") {
-      let speech = new SpeechSynthesisUtterance(text);
-      speech.lang = lang;
-      window.speechSynthesis.speak(speech);
-    }
+// --- Camera + Object Detection ---
+async function startCamera() {
+  let video = document.getElementById("video");
+  let stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" } });
+  video.srcObject = stream;
+  model = await cocoSsd.load();
+  document.getElementById("status").innerText = "Model Loaded. Detecting obstacles...";
+  detectObjects();
+}
 
-    // Start Speech Recognition automatically
-    function startListening() {
-      let recognition = new (window.SpeechRecognition || window.webkitSpeechRecognition)();
-      recognition.lang = "en-IN";
-      recognition.continuous = true; // keep listening
-      recognition.interimResults = false;
-      recognition.start();
+async function detectObjects() {
+  let video = document.getElementById("video");
+  let canvas = document.getElementById("canvas");
+  let ctx = canvas.getContext("2d");
 
-      recognition.onresult = function(event) {
-        let speechResult = event.results[event.results.length - 1][0].transcript;
-        console.log("You said: ", speechResult);
+  ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+  let predictions = await model.detect(video);
 
-        // Detect Telugu
-        if (/[\u0C00-\u0C7F]/.test(speechResult)) {
-          speak("మీరు తెలుగు లో అడిగారు: " + speechResult, "te-IN");
-        } else {
-          speak("You asked in English: " + speechResult, "en-IN");
-        }
+  predictions.forEach(pred => {
+    let [x,y,w,h] = pred.bbox;
+    ctx.strokeStyle = "lime";
+    ctx.lineWidth = 2;
+    ctx.strokeRect(x,y,w,h);
+    ctx.fillStyle = "lime";
+    ctx.fillText(pred.class, x, y > 10 ? y - 5 : y + 15);
 
-        // Camera object detection trigger
-        if (speechResult.toLowerCase().includes("camera") || speechResult.toLowerCase().includes("see")) {
-          detectObjects();
-        }
-      };
-
-      recognition.onerror = function(event) {
-        console.error("Speech error: ", event.error);
-        // Restart listening if it stops
-        setTimeout(startListening, 1000);
-      };
-
-      recognition.onend = function() {
-        // Restart automatically if ended
-        setTimeout(startListening, 1000);
-      };
-    }
-
-    // Start Camera automatically
-    function startCamera() {
-      navigator.mediaDevices.getUserMedia({ video: true })
-        .then(stream => {
-          video.srcObject = stream;
-        })
-        .catch(err => {
-          console.error("Camera error: ", err);
-          speak("Camera access denied. Please allow camera.", "en-IN");
-        });
-    }
-
-    // Detect objects from camera
-    async function detectObjects() {
-      if (!model) {
-        speak("Model not loaded yet, please wait", "en-IN");
-        return;
+    let centerX = x + w/2, centerY = y + h/2;
+    if (centerX > canvas.width/3 && centerX < (2*canvas.width)/3 && centerY > canvas.height/3) {
+      let msg = "Obstacle ahead: " + pred.class;
+      if (msg !== lastSpoken) {
+        speak(msg, "en-US"); // Always warn in English
+        lastSpoken = msg;
       }
-      setInterval(async () => {
-        const predictions = await model.detect(video);
-        if (predictions.length > 0) {
-          let firstObject = predictions[0].class;
-          speak("I see a " + firstObject, "en-IN");
-          console.log(predictions);
-        }
-      }, 5000);
     }
+  });
 
-    // Auto start both camera & listening on page load
-    window.onload = function() {
-      startCamera();
-      startListening();
-    };
-  </script>
+  requestAnimationFrame(detectObjects);
+}
+
+// --- Emergency: Share Location via WhatsApp ---
+function sendEmergency() {
+  navigator.geolocation.getCurrentPosition(function(pos) {
+    let lat = pos.coords.latitude;
+    let lon = pos.coords.longitude;
+    let url = https://wa.me/1234567890?text=Help! My location is https://maps.google.com/?q=${lat},${lon};
+    window.open(url, "_blank");
+    speak("Emergency message ready to send", "en-US");
+  });
+}
+
+// --- Start ---
+navigator.geolocation.getCurrentPosition(pos => {
+  initMap(pos.coords.latitude, pos.coords.longitude);
+});
+startCamera();
+</script>
 </body>
 </html>
