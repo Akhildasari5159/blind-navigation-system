@@ -1,0 +1,116 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>AI Guide for Blind (Auto Mode)</title>
+  <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/coco-ssd"></script>
+  <style>
+    body {
+      font-family: Arial, sans-serif;
+      text-align: center;
+      background: #f0f0f0;
+    }
+    video {
+      width: 80%;
+      border: 2px solid black;
+      border-radius: 10px;
+      margin-top: 20px;
+    }
+  </style>
+</head>
+<body>
+  <h2>Voice & Camera Guide (Auto Start)</h2>
+  <video id="video" autoplay muted></video>
+
+  <script>
+    let model;
+    let video = document.getElementById("video");
+
+    // Load the AI model
+    cocoSsd.load().then(m => {
+      model = m;
+      console.log(" Model loaded");
+      speak("System is ready. Please ask me what you want.", "en-IN");
+    });
+
+    // Speak text in English or Telugu
+    function speak(text, lang="en-IN") {
+      let speech = new SpeechSynthesisUtterance(text);
+      speech.lang = lang;
+      window.speechSynthesis.speak(speech);
+    }
+
+    // Start Speech Recognition automatically
+    function startListening() {
+      let recognition = new (window.SpeechRecognition || window.webkitSpeechRecognition)();
+      recognition.lang = "en-IN";
+      recognition.continuous = true; // keep listening
+      recognition.interimResults = false;
+      recognition.start();
+
+      recognition.onresult = function(event) {
+        let speechResult = event.results[event.results.length - 1][0].transcript;
+        console.log("You said: ", speechResult);
+
+        // Detect Telugu
+        if (/[\u0C00-\u0C7F]/.test(speechResult)) {
+          speak("మీరు తెలుగు లో అడిగారు: " + speechResult, "te-IN");
+        } else {
+          speak("You asked in English: " + speechResult, "en-IN");
+        }
+
+        // Camera object detection trigger
+        if (speechResult.toLowerCase().includes("camera") || speechResult.toLowerCase().includes("see")) {
+          detectObjects();
+        }
+      };
+
+      recognition.onerror = function(event) {
+        console.error("Speech error: ", event.error);
+        // Restart listening if it stops
+        setTimeout(startListening, 1000);
+      };
+
+      recognition.onend = function() {
+        // Restart automatically if ended
+        setTimeout(startListening, 1000);
+      };
+    }
+
+    // Start Camera automatically
+    function startCamera() {
+      navigator.mediaDevices.getUserMedia({ video: true })
+        .then(stream => {
+          video.srcObject = stream;
+        })
+        .catch(err => {
+          console.error("Camera error: ", err);
+          speak("Camera access denied. Please allow camera.", "en-IN");
+        });
+    }
+
+    // Detect objects from camera
+    async function detectObjects() {
+      if (!model) {
+        speak("Model not loaded yet, please wait", "en-IN");
+        return;
+      }
+      setInterval(async () => {
+        const predictions = await model.detect(video);
+        if (predictions.length > 0) {
+          let firstObject = predictions[0].class;
+          speak("I see a " + firstObject, "en-IN");
+          console.log(predictions);
+        }
+      }, 5000);
+    }
+
+    // Auto start both camera & listening on page load
+    window.onload = function() {
+      startCamera();
+      startListening();
+    };
+  </script>
+</body>
+</html>
